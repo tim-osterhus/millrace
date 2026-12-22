@@ -390,6 +390,111 @@ def test_locked_restore_and_capture_only_acceptance(
     )
 
 
+@pytest.mark.parametrize("intervening_same_run", [False, True])
+def test_accept_revision_requires_immediate_same_run_request(
+    single_flow: tuple[Path, Path, Path], intervening_same_run: bool
+) -> None:
+    from tests.router.support import optional_graph_json
+
+    from millrace.router import control
+    from millrace.router.control_requests import append, envelope
+    from millrace.router.store import new_id
+
+    workflow, project, home = single_flow
+    graph = json.loads(workflow.read_text())
+    workflow.write_text(optional_graph_json(graph, {}))
+    instance = str(create_instance(workflow, project, state_home=home)["instance_id"])
+    earlier = start_run(instance, state_home=home)
+    assert earlier["status"] == "succeeded"
+    graph["planes"]["main"]["nodes"]["draft"]["on"]["READY"] = {
+        "pause": {"reason": "review", "resume": "draft"}
+    }
+    workflow.write_text(optional_graph_json(graph, {}))
+    run = str(start_run(instance, state_home=home)["id"])
+    paused = control.pause_run(instance, run, state_home=home, request_id=new_id())
+    assert paused["action"] == "paused"
+
+    script = workflow.parent / "scripts/draft.py"
+    script.write_text(script.read_text() + "\n# pending revision\n")
+    submitted_id = new_id()
+    submitted = control.submit_revision(
+        instance,
+        run,
+        state_home=home,
+        request_id=submitted_id,
+        expected_state_version=paused["state_version"],
+    )
+    assert submitted["action"] == "submitted"
+    before = inspect_run(instance, run, state_home=home)
+    assert before["status"] == "paused" and before["count"] == 1
+    candidate_id = before["pending_revision"]["candidate_id"]
+    version = before["state_version"]
+    intervening = control.pause_run(
+        instance,
+        run if intervening_same_run else str(earlier["id"]),
+        state_home=home,
+        request_id=new_id(),
+    )
+    assert intervening["status"] == "applied"
+    assert intervening["action"] == (
+        "already_paused" if intervening_same_run else "already_terminal"
+    )
+    if intervening_same_run:
+        assert intervening["state_version"] == version
+    assert inspect_run(instance, run, state_home=home) == before
+
+    accept_id = new_id()
+    request = envelope(
+        "accept_revision",
+        instance,
+        run,
+        accept_id,
+        version,
+        {"candidate_id": candidate_id, "expected_previous_request_id": submitted_id},
+        plane_id=None,
+    )
+    if not intervening_same_run:
+        # A same-run pause appended later also cannot displace the predecessor.
+        later = envelope("pause_run", instance, run, new_id(), None, {}, plane_id=None)
+        store = Store(control.load_instance(instance, home))
+        try:
+            assert append(store, request)["status"] == "queued"
+            assert append(store, later)["status"] == "queued"
+        finally:
+            store.close()
+
+    result = control.accept_revision(
+        instance,
+        run,
+        state_home=home,
+        request_id=accept_id,
+        expected_state_version=version,
+        candidate_id=candidate_id,
+        expected_previous_request_id=submitted_id,
+    )
+    if intervening_same_run:
+        assert result["status"] == "refused"
+        assert result["code"] == "previous_request_mismatch"
+        assert result["state_version"] == version
+        assert inspect_run(instance, run, state_home=home) == before
+        accepted = control.accept_revision(
+            instance,
+            run,
+            state_home=home,
+            request_id=new_id(),
+            expected_state_version=version,
+            candidate_id=candidate_id,
+        )
+    else:
+        accepted = result
+    assert accepted["status"] == "applied" and accepted["accepted_revision"] is True
+    after = inspect_run(instance, run, state_home=home)
+    assert after["pending_revision"] is None
+    assert after["revision_id"] == accepted["revision_id"] != before["revision_id"]
+    assert control.execute_request(request, state_home=home) == result
+    assert inspect_run(instance, run, state_home=home) == after
+
+
 def test_edit_after_committed_edge_does_not_reroute(
     flow: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

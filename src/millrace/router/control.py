@@ -970,8 +970,12 @@ def accept_revision(
     state_home: Path,
     request_id: str,
     expected_state_version: int,
+    expected_previous_request_id: str | None = None,
     adapter_resolver: AdapterResolver | None = None,
 ) -> dict[str, object]:
+    payload: dict[str, object] = {"candidate_id": candidate_id}
+    if expected_previous_request_id is not None:
+        payload["expected_previous_request_id"] = expected_previous_request_id
     return _run_control(
         "accept_revision",
         instance_id,
@@ -979,7 +983,7 @@ def accept_revision(
         state_home,
         request_id,
         expected_state_version,
-        {"candidate_id": candidate_id},
+        payload,
         adapter_resolver=adapter_resolver,
     )
 

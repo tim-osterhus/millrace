@@ -114,6 +114,16 @@ returns the exact retained receipt. Reusing a request ID for changed content ref
 Expected state versions apply at application time; stop controls retain their
 existing guarded behavior. Creation IDs derive from the selected home/request ID.
 
+Set `expected_previous_request_id` in an `accept_revision` request payload or
+as a keyword to Python `control.accept_revision`. Use the exact 32-character
+lowercase hexadecimal request ID. At application Core
+compares it with the last durable control targeting this run before the accept
+request in FIFO order. An intervening no-op or refused control counts even if
+the run version stayed the same. Controls for other runs, instance controls and
+later FIFO entries do not count. A missing or different predecessor at this
+check produces a retained, non-retryable `previous_request_mismatch` refusal.
+The version, paused-run, writer and candidate guards still apply.
+
 Creation and listing ignore only a regular file named exactly `.DS_Store` in
 the state home's `instances` directory, leaving it untouched. Symlinks, directories
 and other entries retain the existing instance ID and integrity checks. A saved

@@ -16,6 +16,7 @@ from .control_requests import (
     envelope,
     finish,
     lookup,
+    previous_run_request_id,
     validate_envelope,
     validate_requests,
 )
@@ -221,6 +222,14 @@ class Controller:
             if op not in STOPS and request["expected_state_version"] != version:
                 raise RouterError("stale_state_version")
             with self.store.transaction():
+                if op == "accept_revision":
+                    previous = mapping(request["payload"]).get(
+                        "expected_previous_request_id"
+                    )
+                    if previous is not None and previous != previous_run_request_id(
+                        self.store, str(request["request_id"])
+                    ):
+                        raise RouterError("previous_request_mismatch")
                 result = self.effect(request, run)
                 receipt = finish(self.store, request, result=result)
                 if op == "reconcile_invocation":

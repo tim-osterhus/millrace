@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.3 (unreleased)
+
+- Add the optional `expected_previous_request_id` precondition to the
+  `accept_revision` control.
+
 ## 0.23.2
 
 - Accept graph-v4 with independently optional overall invocation and elapsed

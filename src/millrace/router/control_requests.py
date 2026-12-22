@@ -139,9 +139,11 @@ def validate_envelope(value: object, *, creation: bool = False) -> dict[str, obj
     }:
         fields(body, set())
     elif op == "accept_revision":
-        item = fields(body, {"candidate_id"})
+        item = fields(body, {"candidate_id"}, {"expected_previous_request_id"})
         if not isinstance(item["candidate_id"], str) or len(item["candidate_id"]) != 64:
             raise RouterError("invalid_revision")
+        if "expected_previous_request_id" in item:
+            check_id(cast(str, item["expected_previous_request_id"]))
     elif op in {"retry_invocation", "redirect_plane", "reconcile_invocation"}:
         key = "node_id" if op == "redirect_plane" else "invocation_id"
         item = fields(
@@ -207,6 +209,17 @@ def lookup(store: Store, request: dict[str, object]) -> dict[str, object] | None
     from .records import strict_json
 
     return mapping(strict_json(str(row["receipt"])))
+
+
+def previous_run_request_id(store: Store, request_id: str) -> str | None:
+    """Return the immediately preceding durable control targeting the same run."""
+    row = store.db.execute(
+        "SELECT prior.request_id FROM controls AS selected JOIN controls AS prior "
+        "ON prior.run_id=selected.run_id AND prior.seq<selected.seq "
+        "WHERE selected.request_id=? ORDER BY prior.seq DESC LIMIT 1",
+        (request_id,),
+    ).fetchone()
+    return str(row[0]) if row is not None else None
 
 
 def append(store: Store, request: dict[str, object]) -> dict[str, object]:
@@ -324,6 +337,26 @@ def validate_requests(store: Store) -> None:
                 ):
                     raise RouterError("control_integrity")
                 if row["status"] == "applied" and receipt.get("code") is not None:
+                    raise RouterError("control_integrity")
+                expected_previous = mapping(request["payload"]).get(
+                    "expected_previous_request_id"
+                )
+                if receipt.get("code") == "previous_request_mismatch":
+                    if (
+                        request["operation"] != "accept_revision"
+                        or expected_previous is None
+                        or expected_previous
+                        == previous_run_request_id(store, str(request["request_id"]))
+                        or receipt["retryable"]
+                    ):
+                        raise RouterError("control_integrity")
+                elif (
+                    request["operation"] == "accept_revision"
+                    and row["status"] == "applied"
+                    and expected_previous is not None
+                    and expected_previous
+                    != previous_run_request_id(store, str(request["request_id"]))
+                ):
                     raise RouterError("control_integrity")
                 if receipt.get("state_version") is not None:
                     number(receipt["state_version"], integer=True)
