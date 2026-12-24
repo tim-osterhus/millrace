@@ -212,6 +212,7 @@ def run_engine(
         maxsize=2 * revision.graph.max_parallel
     )
     workers: dict[str, Worker] = {}
+    validated: tuple[int, int] | None = None
     try:
         while True:
             poll(bool(workers))
@@ -256,16 +257,22 @@ def run_engine(
                                 invocation_id, diagnostic="invalid_adapter_result"
                             )
             poll(bool(workers))
-            store.validate()
+            # Waiting on a worker changes nothing durable. Replay history again only
+            # after SQLite reports a commit from this or any other connection.
+            snapshot = store.snapshot_token()
+            if snapshot != validated:
+                store.validate()
+                validated = snapshot
+                writers = store.writers(run_id)
+                for row in store.db.execute(
+                    "SELECT id,status FROM invocations WHERE run_id=?", (run_id,)
+                ).fetchall():
+                    if (
+                        row["status"] in {"completed", "uncertain"}
+                        and writers[str(row["id"])] != "stopped"
+                    ):
+                        store.set_gate(run_id, "writer_unknown")
             run = store.run(run_id)
-            for row in store.db.execute(
-                "SELECT id,status,plane_id FROM invocations WHERE run_id=?", (run_id,)
-            ):
-                if (
-                    row["status"] in {"completed", "uncertain"}
-                    and store.writer(str(row["id"])) != "stopped"
-                ):
-                    store.set_gate(run_id, "writer_unknown")
             planes = store.plane_states(run_id)
             for invocation_id, worker in workers.items():
                 row = store.db.execute(

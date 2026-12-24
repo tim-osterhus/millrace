@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -18,8 +19,8 @@ from .control_requests import (
 from .execution import CompletionFacts, LaunchPlan, _adapter, _result
 from .graph import (
     Revision,
-    decode_revision,
-    resolve_settings,
+    _resolve_settings_validated,
+    validate_adapters,
 )
 from .ownership import check_id
 from .records import (
@@ -263,7 +264,7 @@ def _validate(store: Store) -> None:
     validate_requests(store)
     _instance_authority(store, meta)
     revisions = {
-        str(row[0]): decode_revision(str(row[1]), str(row[0]))
+        str(row[0]): store.decoded(str(row[1]), str(row[0]))
         for row in store.db.execute("SELECT * FROM revisions")
     }
     for captured_revision in revisions.values():
@@ -283,6 +284,14 @@ def _validate(store: Store) -> None:
         nonterminal += mapping(strict_json(str(row["body"])))["status"] not in TERMINAL
     if nonterminal > 1:
         raise RouterError("run_nonterminal")
+
+
+def _by_version(rows: Iterable[sqlite3.Row]) -> dict[object, list[sqlite3.Row]]:
+    """Group one snapshot's ordered rows so replay reads each of them once."""
+    grouped: dict[object, list[sqlite3.Row]] = {}
+    for row in rows:
+        grouped.setdefault(row["version"], []).append(row)
+    return grouped
 
 
 def _run_v7(
@@ -538,17 +547,32 @@ def _run_v7(
         if (receipt := mapping(strict_json(str(item[0])))).get("action")
         in {"cancel_requested", "cancelled"}
     ]
-    stop_versions: dict[int, dict[str, dict[str, object]]] = {}
+    # Every row below comes from the caller's single snapshot, so grouping it once
+    # is the same evidence as querying or rescanning it for each version.
+    candidates_at, events_at = _by_version(candidates), _by_version(events)
+    gates_at, states_at = (
+        _by_version(
+            store.db.execute(
+                f"SELECT * FROM {table} WHERE run_id=? ORDER BY {order}", (run_id,)
+            )
+        )
+        for table, order in (
+            ("run_gate_events", "version,ordinal"),
+            ("states", "version"),
+        )
+    )
+    # Versions only increase: a body joins `live` once and leaves once completed.
+    future: list[dict[str, object]] | None = None
+    live: list[dict[str, object]] = []
     for version in versions:
-        for candidate in candidates:
-            if candidate["version"] == version:
-                value = mapping(strict_json(str(candidate["body"])))
-                pending = None if value["withdrawn"] else int(candidate["seq"])
-                if value["withdrawn"] != (value["candidate_id"] == active.revision_id):
-                    raise RouterError("revision_integrity")
-                if candidate["request_id"] is not None:
-                    _applied(store, candidate["request_id"], run_id, version=version)
-                causal_versions.add(version)
+        for candidate in candidates_at.get(version, ()):
+            value = mapping(strict_json(str(candidate["body"])))
+            pending = None if value["withdrawn"] else int(candidate["seq"])
+            if value["withdrawn"] != (value["candidate_id"] == active.revision_id):
+                raise RouterError("revision_integrity")
+            if candidate["request_id"] is not None:
+                _applied(store, candidate["request_id"], run_id, version=version)
+            causal_versions.add(version)
         for activation in activations:
             if activation["version"] != version or version == 1:
                 continue
@@ -602,13 +626,8 @@ def _run_v7(
             active = proposed
             pending = None
             causal_versions.add(version)
-        clear_events = list(
-            store.db.execute(
-                "SELECT * FROM run_gate_events WHERE run_id=? AND version=? "
-                "AND kind='clear'",
-                (run_id, version),
-            )
-        )
+        gate_events = gates_at.get(version, [])
+        clear_events = [item for item in gate_events if item["kind"] == "clear"]
         if len(clear_events) > 1:
             raise RouterError("control_integrity")
         for clear_event in clear_events:
@@ -633,9 +652,7 @@ def _run_v7(
                 raise RouterError("control_integrity")
             gate = None
         ordinal = 0
-        for event in events:
-            if event["version"] != version or version == 1:
-                continue
+        for event in events_at.get(version, ()) if version != 1 else ():
             if event["ordinal"] != ordinal:
                 raise RouterError("plane_integrity")
             ordinal += 1
@@ -681,18 +698,23 @@ def _run_v7(
                         body["node"],
                     ) and seam_id not in mapping(prior["selected"]):
                         raise RouterError("seam_integrity")
-                running = [
-                    b
-                    for b in bodies.values()
-                    if cast(int, b["version"]) <= version
-                    and (
-                        b["completed_version"] is None
-                        or cast(int, b["completed_version"]) > version
+                if future is None:
+                    future = sorted(
+                        bodies.values(),
+                        key=lambda b: cast(int, b["version"]),
+                        reverse=True,
                     )
+                while future and cast(int, future[-1]["version"]) <= version:
+                    live.append(future.pop())
+                live = [
+                    b
+                    for b in live
+                    if b["completed_version"] is None
+                    or cast(int, b["completed_version"]) > version
                 ]
                 if (
-                    len(running) > active.graph.max_parallel
-                    or len([b for b in running if b["plane_id"] == plane_id]) != 1
+                    len(live) > active.graph.max_parallel
+                    or len([b for b in live if b["plane_id"] == plane_id]) != 1
                 ):
                     raise RouterError("invocation_integrity")
                 historical_cap = _minimum_present(
@@ -994,11 +1016,7 @@ def _run_v7(
             causal_versions.add(version)
         gate_request = None
         gate_changed = False
-        for event in store.db.execute(
-            "SELECT * FROM run_gate_events WHERE run_id=? AND version=? "
-            "ORDER BY ordinal",
-            (run_id, version),
-        ):
+        for event in gate_events:
             gate_changed = True
             value = mapping(strict_json(str(event["body"])))
             if event["kind"] == "set":
@@ -1029,20 +1047,14 @@ def _run_v7(
                 raise RouterError("run_integrity")
             gate_request = value.get("request_id")
             causal_versions.add(version)
-        state_rows = list(
-            store.db.execute(
-                "SELECT * FROM states WHERE run_id=? AND version=?", (run_id, version)
-            )
-        )
+        state_rows = states_at.get(version, [])
         if gate_changed and not state_rows:
             raise RouterError("control_integrity")
-        for state in store.db.execute(
-            "SELECT * FROM states WHERE run_id=? AND version=?", (run_id, version)
-        ):
-            status, reason = str(state["status"]), state["reason"]
+        for recorded in state_rows:
+            status, reason = str(recorded["status"]), recorded["reason"]
             recorded_gate = (
-                strict_json(str(state["run_gate"]))
-                if state["run_gate"] is not None
+                strict_json(str(recorded["run_gate"]))
+                if recorded["run_gate"] is not None
                 else None
             )
             if recorded_gate != gate:
@@ -1088,12 +1100,11 @@ def _run_v7(
                 derived = ("paused", "no_runnable_planes")
             if (status, reason) != derived:
                 raise RouterError("run_integrity")
-            if gate_changed and state["request_id"] != gate_request:
+            if gate_changed and recorded["request_id"] != gate_request:
                 raise RouterError("control_integrity")
-            if state["request_id"] is not None:
-                _applied(store, state["request_id"], run_id, version=version)
+            if recorded["request_id"] is not None:
+                _applied(store, recorded["request_id"], run_id, version=version)
             causal_versions.add(version)
-        stop_versions[version] = copy.deepcopy(states)
     if (
         states != store.plane_states(run_id)
         or run["run_gate"] != gate
@@ -1116,6 +1127,11 @@ def _run_v7(
         ),
     ):
         raise RouterError("counter_integrity")
+    # Settings depend only on the producing revision, node and this run's host, and
+    # whole-graph adapter validation only on the revision and host. Resolve each
+    # once for this replay; every invocation still plans and compares its own launch.
+    checked: set[str] = set()
+    resolved: dict[tuple[str, str, str], tuple[dict[str, object], str]] = {}
     for attempt, (invocation_id, item) in enumerate(invocations.items(), 1):
         body = bodies[invocation_id]
         check_id(invocation_id)
@@ -1140,17 +1156,24 @@ def _run_v7(
             attempt,
         ):
             raise RouterError("invocation_integrity")
-        launch = resolve_settings(
-            producer,
-            plane_id,
-            node_id,
-            settings_context=host,
-            adapter_resolver=store.adapter_resolver,
-            project_root=store.config.project_root,
-        )
-        if canonical(body["launch_settings"]) != canonical(launch):
+        if producer.revision_id not in checked:
+            validate_adapters(producer, host, store.adapter_resolver)
+            checked.add(producer.revision_id)
+        settings_key = (producer.revision_id, plane_id, node_id)
+        if settings_key not in resolved:
+            settings = _resolve_settings_validated(
+                producer,
+                plane_id,
+                node_id,
+                settings_context=host,
+                adapter_resolver=store.adapter_resolver,
+                project_root=store.config.project_root,
+            )
+            resolved[settings_key] = settings, canonical(settings)
+        launch, encoded_launch = resolved[settings_key]
+        if canonical(body["launch_settings"]) != encoded_launch:
             raise RouterError("invocation_integrity")
-        plan = store._launch(body, producer, host)
+        plan = store._launch(body, producer, host, validated=True)
         consumer_seams = [
             name
             for name, seam in producer.graph.seams.items()

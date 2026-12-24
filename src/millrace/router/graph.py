@@ -568,14 +568,31 @@ def capture_candidate(
     host_paths: dict[str, str],
     baseline: Revision | None = None,
     read_limit: int | None = None,
+    known: Candidate | None = None,
 ) -> Candidate:
     """Capture valid controls or stable invalid bytes; diagnostics never activate.
+
+    `known` is an earlier valid capture against the same baseline. Controls and
+    executables are still read and located twice; `known` itself is returned only
+    when all of them are unchanged, so nothing is parsed or hashed again.
 
     `read_limit` bounds the total control bytes of each folder read for bounded
     inspection; exceeding it refuses `inspection_too_large` instead of a diagnostic.
     """
     if workflow_file.name != "workflow.json":
         raise RouterError("invalid_roots")
+
+    parsed = (
+        (known.files["workflow.json"], known.revision.graph)
+        if known is not None and known.revision is not None
+        else None
+    )
+
+    def graph_of(raw: bytes) -> Graph:
+        nonlocal parsed
+        if parsed is None or parsed[0] != raw:
+            parsed = raw, parse_graph(raw)
+        return parsed[1]
 
     def read() -> tuple[dict[str, bytes | None], dict[str, str], str | None]:
         files: dict[str, bytes | None] = {}
@@ -598,7 +615,7 @@ def capture_candidate(
 
         try:
             files["workflow.json"] = control(resolved(workflow_file))
-            graph = parse_graph(files["workflow.json"] or b"")
+            graph = graph_of(files["workflow.json"] or b"")
             paths = control_paths(graph)
         except (OSError, RouterError) as exc:
             diagnostic = exc.code if isinstance(exc, RouterError) else "missing_control"
@@ -613,8 +630,6 @@ def capture_candidate(
                 )
         if diagnostic is None:
             try:
-                valid = {name: raw for name, raw in files.items() if raw is not None}
-                graph = parse_graph(valid["workflow.json"])
                 for name, executable in graph.bindings.items():
                     found = shutil.which(
                         host_paths.get(executable, executable),
@@ -635,6 +650,16 @@ def capture_candidate(
         if first != second:
             continue
         files, executables, diagnostic = first
+        if (
+            known is not None
+            and known.revision is not None
+            and baseline is not None
+            and diagnostic is None
+            and files == known.files
+            and executables == known.revision.executables
+            and baseline.workspaces == known.revision.workspaces
+        ):
+            return known
         valid = None
         if diagnostic is None:
             try:

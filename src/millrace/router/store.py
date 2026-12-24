@@ -25,6 +25,7 @@ from .execution import (
 from .graph import (
     Candidate,
     Revision,
+    _build_launch_validated,
     build_launch,
     capture_candidate,
     decode_revision,
@@ -195,6 +196,8 @@ class Store:
         self.adapter_resolver = adapter_resolver
         self.config = config
         self._changed: set[str] = set()
+        self._decoded: dict[str, tuple[str, Revision]] = {}
+        self._drafted: tuple[object, Candidate, Candidate] | None = None
         if not create and not config.store_path.is_file():
             raise RouterError("unknown_store")
         try:
@@ -295,7 +298,20 @@ class Store:
         ).fetchone()
         if row is None:
             raise RouterError("revision_integrity")
-        return decode_revision(str(row[0]), revision_id)
+        return self.decoded(str(row[0]), revision_id)
+
+    def decoded(self, encoded: str, revision_id: str) -> Revision:
+        """Decode exact immutable bytes once for this Store; changed bytes re-decode."""
+        known = self._decoded.get(revision_id)
+        if known is None or known[0] != encoded:
+            known = encoded, decode_revision(encoded, revision_id)
+            self._decoded[revision_id] = known
+        return known[1]
+
+    def snapshot_token(self) -> tuple[int, int]:
+        """SQLite's own change counters: other connections' commits and our writes."""
+        version = self.db.execute("PRAGMA data_version").fetchone()[0]
+        return int(version), self.db.total_changes
 
     def update_run(self, run: dict[str, object]) -> None:
         run_id = cast(str, run["id"])
@@ -795,8 +811,14 @@ class Store:
         body: dict[str, object],
         revision: Revision,
         host: dict[str, object],
+        *,
+        validated: bool = False,
     ) -> LaunchPlan:
-        """Admit a plan from authority already read in the caller's snapshot."""
+        """Admit a plan from authority already read in the caller's snapshot.
+
+        `validated` means the caller has already run whole-graph adapter
+        validation for this exact revision, host and resolver.
+        """
         if revision.revision_id != body["revision_id"]:
             raise RouterError("invocation_integrity")
         seam = mapping(body["launch"]).get("seam_input")
@@ -811,7 +833,7 @@ class Store:
                 cast(int, item["sequence"]),
                 str(item["producer_invocation_id"]),
             )
-        plan, projection = build_launch(
+        plan, projection = (_build_launch_validated if validated else build_launch)(
             revision,
             str(body["plane_id"]),
             str(body["node"]),
@@ -1054,12 +1076,26 @@ class Store:
         )
 
     def quiescent(self, run_id: str) -> bool:
-        return all(
-            self.writer(str(row[0])) == "stopped"
+        return all(value == "stopped" for value in self.writers(run_id).values())
+
+    def writers(self, run_id: str) -> dict[str, str]:
+        """Every invocation's effective writer, with `writer`'s exact precedence."""
+        return {
+            str(row["id"]): str(row["fact"])
+            if row["fact"] is not None
+            else str(row["writer"])
+            if row["writer"] is not None
+            else "unknown"
+            if row["status"] == "uncertain"
+            else "running"
             for row in self.db.execute(
-                "SELECT id FROM invocations WHERE run_id=?", (run_id,)
+                "SELECT i.id,i.status,c.writer,f.writer AS fact FROM invocations i "
+                "LEFT JOIN completions c ON c.invocation_id=i.id "
+                "LEFT JOIN writer_facts f ON f.invocation_id=i.id "
+                "WHERE i.run_id=? ORDER BY i.attempt",
+                (run_id,),
             )
-        )
+        }
 
     def route_pending(self, run_id: str) -> None:
         if self.run(run_id)["run_gate"] is not None:
@@ -1249,13 +1285,28 @@ class Store:
     def draft(self, run_id: str) -> Candidate:
         run = self.run(run_id)
         host = mapping(run["host_settings"])
+        # Controls are always read again. Identical bytes, executables, workspaces
+        # and host settings reuse this Store's earlier parse and node resolution.
+        context = (run["revision_id"], canonical(host))
+        prior = self._drafted if self._drafted and self._drafted[0] == context else None
         candidate = capture_candidate(
             self.config.workflow_file,
             self.config.project_root,
             search_path=tuple(cast(list[str], host["path"])),
             host_paths=cast(dict[str, str], host["host_paths"]),
             baseline=self.revision(cast(str, run["revision_id"])),
+            known=prior[1] if prior else None,
         )
+        if prior and candidate is prior[1]:
+            return prior[2]
+        result = self._resolved_draft(candidate, host)
+        self._drafted = context, candidate, result
+        return result
+
+    def _resolved_draft(
+        self, candidate: Candidate, host: dict[str, object]
+    ) -> Candidate:
+        """Attach node-resolution diagnostics to one captured draft."""
         if self._format == "millrace-router-store/v7":
             try:
                 tag = mapping(strict_json(candidate.files.get("workflow.json") or b""))
@@ -1511,12 +1562,13 @@ class Store:
         result = self.run(run_id)
         result["planes"] = self.plane_states(run_id)
         result["inflight_invocations"] = self.inflight(run_id)
-        result["quiescent"] = self.quiescent(run_id)
+        writers = self.writers(run_id)
+        result["quiescent"] = all(value == "stopped" for value in writers.values())
         result["invocations"] = [
             {
                 **mapping(strict_json(str(row["body"]))),
                 "status": row["status"],
-                "writer_state": self.writer(str(row["id"])),
+                "writer_state": writers[str(row["id"])],
             }
             for row in self.db.execute(
                 "SELECT * FROM invocations WHERE run_id=? ORDER BY attempt", (run_id,)
@@ -1529,7 +1581,7 @@ class Store:
                     for key in row.keys()
                     if key not in {"stdout", "stderr"}
                 },
-                "effective_writer": self.writer(str(row["invocation_id"])),
+                "effective_writer": writers[str(row["invocation_id"])],
                 "stdout_base64": base64.b64encode(cast(bytes, row["stdout"])).decode(),
                 "stdout": cast(bytes, row["stdout"]).decode("utf-8", "replace"),
                 "stderr": cast(bytes, row["stderr"]).decode("utf-8", "replace"),
