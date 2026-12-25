@@ -4,6 +4,10 @@
 
 - Add the optional `expected_previous_request_id` precondition to the
   `accept_revision` control.
+- Validate retained history once per revision, plane and node instead of once per
+  record. While a run waits, repeat validation and the writer scan only after
+  SQLite reports a committed change. Stored schemas, validation outcomes and
+  public results are unchanged.
 
 ## 0.23.2
 
