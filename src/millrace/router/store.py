@@ -5,12 +5,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import pickle
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import cast
+from typing import NoReturn, cast
 
 from .control_requests import canonical
 from .execution import (
@@ -180,6 +181,15 @@ CREATE TABLE final_receipts(request_id TEXT PRIMARY KEY REFERENCES controls(requ
 _SCHEMA += PLANE_SCHEMA
 
 
+class _OwnerConnection(sqlite3.Connection):
+    """Allow only writes that SQLite's change counters report."""
+
+    def blobopen(self, *args: object, **kwargs: object) -> NoReturn:
+        # An incremental BLOB write moves neither `total_changes` nor this
+        # connection's `data_version`, so replay could be skipped after it.
+        raise RouterError("uncounted_store_write")
+
+
 class Store:
     """A single SQLite connection, with one version increment per execution commit."""
 
@@ -196,8 +206,8 @@ class Store:
         self.adapter_resolver = adapter_resolver
         self.config = config
         self._changed: set[str] = set()
-        self._decoded: dict[str, tuple[str, Revision]] = {}
-        self._drafted: tuple[object, Candidate, Candidate] | None = None
+        self._decoded: dict[str, tuple[str, bytes]] = {}
+        self._drafted: tuple[object, Candidate, bytes] | None = None
         if not create and not config.store_path.is_file():
             raise RouterError("unknown_store")
         try:
@@ -207,6 +217,7 @@ class Store:
                 uri=True,
                 isolation_level=None,
                 timeout=5,
+                factory=_OwnerConnection,
             )
             self.db.row_factory = sqlite3.Row
             self.db.execute("PRAGMA foreign_keys=ON")
@@ -301,15 +312,23 @@ class Store:
         return self.decoded(str(row[0]), revision_id)
 
     def decoded(self, encoded: str, revision_id: str) -> Revision:
-        """Decode exact immutable bytes once for this Store; changed bytes re-decode."""
+        """Decode exact stored bytes once for this Store; changed bytes re-decode.
+
+        A revision holds mutable mappings. Only its serialized form is retained, so
+        every caller gets its own copy and cannot alter later reads.
+        """
         known = self._decoded.get(revision_id)
         if known is None or known[0] != encoded:
-            known = encoded, decode_revision(encoded, revision_id)
+            known = encoded, pickle.dumps(decode_revision(encoded, revision_id))
             self._decoded[revision_id] = known
-        return known[1]
+        return cast(Revision, pickle.loads(known[1]))
 
     def snapshot_token(self) -> tuple[int, int]:
-        """SQLite's own change counters: other connections' commits and our writes."""
+        """SQLite's own change counters: other connections' commits and our writes.
+
+        They count every SQL statement. `_OwnerConnection` refuses incremental
+        BLOB writes, the one write path they miss on this connection.
+        """
         version = self.db.execute("PRAGMA data_version").fetchone()[0]
         return int(version), self.db.total_changes
 
@@ -1298,9 +1317,11 @@ class Store:
             known=prior[1] if prior else None,
         )
         if prior and candidate is prior[1]:
-            return prior[2]
+            return cast(Candidate, pickle.loads(prior[2]))
+        # Adapters and callers see their own copies, never the retained capture.
+        captured = cast(Candidate, pickle.loads(pickle.dumps(candidate)))
         result = self._resolved_draft(candidate, host)
-        self._drafted = context, candidate, result
+        self._drafted = context, captured, pickle.dumps(result)
         return result
 
     def _resolved_draft(

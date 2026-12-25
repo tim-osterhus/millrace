@@ -92,15 +92,25 @@ def test_live_draft_reuse_ends_with_any_changed_control(
     workflow.write_text(command_graph_json(data))
     instance = str(create_instance(workflow, project, state_home=home)["instance_id"])
     run = str(start_run(instance, state_home=home)["id"])
+    resolved: list[object] = []
+    original_resolution = Store._resolved_draft
+    monkeypatch.setattr(
+        Store,
+        "_resolved_draft",
+        lambda store, *args: (
+            resolved.append(args),
+            original_resolution(store, *args),
+        )[1],
+    )
     store = Store(control.load_instance(instance, home), readonly=True)
     try:
         first = store.draft(run)
-        assert store.draft(run) is first
+        assert store.draft(run) == first
+        assert len(resolved) == 1
         for path in (helper, script, workflow):
             original = path.read_bytes()
             path.write_bytes(original + b"\n")
             changed = store.draft(run)
-            assert changed is not first
             assert changed.candidate_id != first.candidate_id
             path.unlink()
             missing = store.draft(run)
@@ -108,6 +118,73 @@ def test_live_draft_reuse_ends_with_any_changed_control(
             path.write_bytes(original)
             assert store.draft(run) == first
             first = store.draft(run)
+    finally:
+        store.close()
+
+
+def test_callers_cannot_alter_retained_revisions_or_drafts(
+    single_flow: tuple[Path, Path, Path],
+) -> None:
+    workflow, project, home = single_flow
+    instance = str(create_instance(workflow, project, state_home=home)["instance_id"])
+    run = str(start_run(instance, state_home=home)["id"])
+    store = Store(control.load_instance(instance, home))
+    script = "scripts/draft.py"
+    try:
+        revision = store.revision(str(store.run(run)["revision_id"]))
+        stored, encoded = revision.files[script], revision.encoded()
+        revision.files[script] = b"forged"
+        revision.executables.clear()
+        revision.graph.bindings.clear()
+        revision.graph.planes.clear()
+        store.validate()
+        again = store.revision(revision.revision_id)
+        assert again.files[script] == stored and again.encoded() == encoded
+        assert again.graph.bindings and again.graph.planes
+
+        # An inspection result is the caller's own data as well.
+        shown = store.inspection(run)["selected_bindings"]
+        assert isinstance(shown, dict) and shown == again.graph.bindings
+        shown.clear()
+        assert store.inspection(run)["selected_bindings"] == again.graph.bindings
+
+        # A forged draft must neither persist nor hide a genuine later edit.
+        for _ in range(2):  # the first capture, then a reused one
+            draft = store.draft(run)
+            assert draft.revision is not None
+            edited = b"# edited\n" + stored
+            draft.files[script] = draft.revision.files[script] = edited
+            draft.revision.graph.bindings.clear()
+            assert store.draft(run).files[script] == stored
+        (workflow.parent / script).write_bytes(edited)
+        changed = store.draft(run)
+        assert changed.files[script] == edited
+        assert changed.candidate_id != draft.candidate_id
+        assert changed.revision is not None and changed.revision.graph.bindings
+    finally:
+        store.close()
+
+
+def test_owner_connection_refuses_writes_its_counters_miss(
+    single_flow: tuple[Path, Path, Path],
+) -> None:
+    workflow, project, home = single_flow
+    instance = str(create_instance(workflow, project, state_home=home)["instance_id"])
+    start_run(instance, state_home=home)
+    store = Store(control.load_instance(instance, home))
+    try:
+        row = store.db.execute("SELECT rowid FROM completions").fetchone()[0]
+        with pytest.raises(RouterError, match="uncounted_store_write"):
+            store.db.blobopen("completions", "stdout", row)
+        # The same write through another connection commits, so it is counted.
+        before = store.snapshot_token()
+        with sqlite3.connect(store.config.store_path) as other:
+            with other.blobopen("completions", "stdout", row) as blob:
+                blob.write(b"X")
+        other.close()
+        assert store.snapshot_token() != before
+        with pytest.raises(RouterError, match="integrity"):
+            store.validate()
     finally:
         store.close()
 
