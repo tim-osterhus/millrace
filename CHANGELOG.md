@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.23.3 (unreleased)
+## 0.23.3
 
 - Add the optional `expected_previous_request_id` precondition to the
   `accept_revision` control.

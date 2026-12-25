@@ -7,7 +7,7 @@ work to pause or completion. There is no required daemon.
 
 ## Formats and execution dependencies
 
-Core 0.23.2 accepts authored graphs in `millrace-router/v3` or
+Core 0.23.3 accepts authored graphs in `millrace-router/v3` or
 `millrace-router/v4`. New instances use `millrace-router-store/v8` with either
 graph format. Retained finite graph-v3 instances in `millrace-router-store/v7`
 keep their schema and limits. Store-v7 instances refuse graph-v4 revisions.

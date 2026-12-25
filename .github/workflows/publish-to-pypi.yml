@@ -3,7 +3,7 @@ name: Publish to PyPI
 on:
   push:
     tags:
-      - v0.23.2
+      - v0.23.3
 
 permissions:
   contents: read
@@ -11,12 +11,12 @@ permissions:
 env:
   SOURCE_DATE_EPOCH: "1580601600"
   PYTHONDONTWRITEBYTECODE: "1"
-  EXPECTED_WHEEL_SHA256: "bc6ccd5a3de66c32d4e9122fa467cae6f01f0fabbb541d8a83893ab40542b41a"
-  EXPECTED_SDIST_SHA256: "b1b8123f05ea092aca38d884dc27b853acd41ca6a1ac970842b85645c140315a"
+  EXPECTED_WHEEL_SHA256: "0a4eee555953319c09c7bcff044a7640eff3512f49947305544a0a65c9685a8a"
+  EXPECTED_SDIST_SHA256: "52e62c505b6ed4880ac7535ca725aa538d63d7a11654ed35dce365308c7fe01b"
 
 jobs:
   validate:
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/tags/v0.23.2' }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/tags/v0.23.3' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
@@ -31,12 +31,12 @@ jobs:
           def git(*args):
               return subprocess.check_output(["git", *args], text=True).strip()
           assert os.environ["GITHUB_EVENT_NAME"] == "push"
-          assert os.environ["GITHUB_REF"] == "refs/tags/v0.23.2"
+          assert os.environ["GITHUB_REF"] == "refs/tags/v0.23.3"
           head = git("rev-parse", "HEAD")
-          assert git("rev-parse", "refs/tags/v0.23.2^{}") == head
+          assert git("rev-parse", "refs/tags/v0.23.3^{}") == head
           assert git("rev-parse", os.environ["GITHUB_SHA"] + "^{commit}") == head
           project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
-          assert project["name"] == "millrace-ai" and project["version"] == "0.23.2"
+          assert project["name"] == "millrace-ai" and project["version"] == "0.23.3"
           PYCODE
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
         with:
@@ -62,8 +62,8 @@ jobs:
           python3 - <<'PYCODE'
           import hashlib, os
           from pathlib import Path
-          expected = {"millrace_ai-0.23.2-py3-none-any.whl": os.environ["EXPECTED_WHEEL_SHA256"],
-                      "millrace_ai-0.23.2.tar.gz": os.environ["EXPECTED_SDIST_SHA256"]}
+          expected = {"millrace_ai-0.23.3-py3-none-any.whl": os.environ["EXPECTED_WHEEL_SHA256"],
+                      "millrace_ai-0.23.3.tar.gz": os.environ["EXPECTED_SDIST_SHA256"]}
           assert {p.name for p in Path("dist").iterdir() if p.name != ".gitignore"} == set(expected)
           for name, digest in expected.items():
               assert digest != "0" * 64, "Release artifact manifest has not been frozen"
@@ -72,7 +72,7 @@ jobs:
       - name: Verify Core distribution contents
         run: |
           python3 scripts/release/verify_v023_distribution.py \
-            dist/millrace_ai-0.23.2-py3-none-any.whl dist/millrace_ai-0.23.2.tar.gz
+            dist/millrace_ai-0.23.3-py3-none-any.whl dist/millrace_ai-0.23.3.tar.gz
       - name: Check source unchanged
         run: git diff --exit-code
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -80,16 +80,16 @@ jobs:
           name: pypi-distributions
           if-no-files-found: error
           path: |
-            dist/millrace_ai-0.23.2-py3-none-any.whl
-            dist/millrace_ai-0.23.2.tar.gz
+            dist/millrace_ai-0.23.3-py3-none-any.whl
+            dist/millrace_ai-0.23.3.tar.gz
 
   publish:
     needs: validate
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/tags/v0.23.2' }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/tags/v0.23.3' }}
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/millrace-ai/0.23.2/
+      url: https://pypi.org/project/millrace-ai/0.23.3/
     permissions:
       contents: read
       id-token: write
@@ -103,7 +103,7 @@ jobs:
           python3 - <<'PYCODE'
           import hashlib, os
           from pathlib import Path
-          assert {p.name for p in Path("dist").iterdir()} == {"millrace_ai-0.23.2-py3-none-any.whl", "millrace_ai-0.23.2.tar.gz"}
+          assert {p.name for p in Path("dist").iterdir()} == {"millrace_ai-0.23.3-py3-none-any.whl", "millrace_ai-0.23.3.tar.gz"}
           files = sorted(Path("dist").iterdir())
           for path in files:
               key = "EXPECTED_WHEEL_SHA256" if path.suffix == ".whl" else "EXPECTED_SDIST_SHA256"

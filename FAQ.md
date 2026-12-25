@@ -9,9 +9,9 @@ OS operates multiple independent instances through public controls.
 
 Core runs standalone. The optional local OS service supports headless controls and an optional browser client.
 
-## Can Core 0.23.2 read older workspaces?
+## Can Core 0.23.3 read older workspaces?
 
-Core 0.23.2 continues finite graph-v3/store-v7 instances with their existing
+Core 0.23.3 continues finite graph-v3/store-v7 instances with their existing
 schema and limits. New instances use store-v8 with graph-v3 or graph-v4. Core
 refuses unsupported graph and store formats before mutation and provides no
 store migration.

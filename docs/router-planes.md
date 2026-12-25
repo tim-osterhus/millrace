@@ -1,6 +1,6 @@
 # Plane runtime contract
 
-Core 0.23.2 accepts graph v3/v4, creates store v8, and
+Core 0.23.3 accepts graph v3/v4, creates store v8, and
 retains execution v2 and request v2. Existing finite graph-v3/store-v7 state
 continues with its original schema and bounds. Store v7 refuses graph-v4
 revisions. Core refuses unsupported graph and store formats. Retain historical

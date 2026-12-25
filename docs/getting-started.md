@@ -1,10 +1,10 @@
 # Getting started with Millrace 0.23
 
-Install Core 0.23.2 with Python 3.11 or newer. This example runs a local
+Install Core 0.23.3 with Python 3.11 or newer. This example runs a local
 command with a finite graph-v3.
 
 ```sh
-python -m pip install "millrace-ai==0.23.2"
+python -m pip install "millrace-ai==0.23.3"
 mkdir workflow project
 ```
 
@@ -60,17 +60,17 @@ A controller may remain in the foreground until work pauses or finishes.
 The first stop signal drains active work. A second stop requests cancellation.
 Use [public controls](maintainers/router-controls.md) for exact request replay, edits and recovery.
 
-For native adapters and workflow copies, install `millrace-plus[router]==0.23.2` and use its public CLI.
+For native adapters and workflow copies, install `millrace-plus[router]==0.23.5` and use its public CLI.
 Provider execution requires its own configured runtime and credentials.
 
 
 ## Optional overall limits
 
-With Core 0.23.2, you can use `"format": "millrace-router/v4"` and
+With Core 0.23.3, you can use `"format": "millrace-router/v4"` and
 `"limits": {}` in the example. You can set either overall limit independently.
 Each supplied limit must be positive and finite. Keep the finite invocation
 timeout in `defaults`. Parallel capacity defaults to one.
 
-Core 0.23.2 creates store-v8 for new instances. Retained finite graph-v3/store-v7
+Core 0.23.3 creates store-v8 for new instances. Retained finite graph-v3/store-v7
 instances keep their schema and bounds. Core 0.23.1 cannot read graph-v4 or
 store-v8.
