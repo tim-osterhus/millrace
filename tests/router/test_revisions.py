@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -205,7 +206,12 @@ def test_folder_pending_supersession_and_unstable_capture(
         )
         assert queued["status"] == "queued"
         args[4]()
+        # `queued` precedes the owner's next drain; wait for it to be applied.
+        deadline = time.monotonic() + 10
         pending = control.inspect_run(instance, run, state_home=home)
+        while pending["pending_revision"] is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+            pending = control.inspect_run(instance, run, state_home=home)
         assert (
             pending["pending_revision"] is not None
             and pending["revision_id"] == pending["startup_revision_id"]
