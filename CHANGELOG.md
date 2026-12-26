@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.23.4
+
+- Add `millrace.router.execution.holds_controller(instance_id, *, state_home)`.
+  It reports whether the calling process hosts an instance's execution
+  controller, including the final drain. The query takes no lock and reads no
+  store. False can also mean another process holds the controller, and does not
+  show that a writer stopped or a worker joined.
+- Stored formats, writer holds, reconciliation and the graph, store, request,
+  receipt and execution contracts are unchanged.
+
 ## 0.23.3
 
 - Add the optional `expected_previous_request_id` precondition to the
