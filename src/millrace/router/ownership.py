@@ -131,6 +131,33 @@ def file_lock(path: Path, *, blocking: bool = False) -> Iterator[None]:
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
+# A fork inherits memory, but the child does not execute the parent's controller.
+_controllers: set[tuple[int, Path]] = set()
+
+
+@contextmanager
+def controller_lock(state_dir: Path) -> Iterator[None]:
+    """Track only execution holders, excluding snapshots and maintenance."""
+    with file_lock(state_dir / ".controller.lock"):
+        key = (os.getpid(), state_dir)
+        try:
+            _controllers.add(key)
+            yield
+        finally:
+            _controllers.discard(key)
+
+
+def holds_controller(instance_id: str, *, state_home: Path) -> bool:
+    """Whether this process currently hosts the instance's execution controller.
+
+    This observation neither takes a lock nor establishes that other processes
+    or writers have stopped. Invalid instance IDs raise RouterError.
+    """
+    check_id(instance_id)
+    directory = canonical_path(state_home) / "instances" / instance_id
+    return (os.getpid(), directory) in _controllers
+
+
 def hold_record(config: Config, run: dict[str, object]) -> dict[str, object]:
     return {
         "hold_id": run["hold_id"],

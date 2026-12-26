@@ -180,6 +180,13 @@ return. Completed unknown/may_live external writers remain separate authoritativ
 facts and retain the project hold until supported reconciliation. A transport or
 client response alone cannot prove that a writer stopped.
 
+`millrace.router.execution.holds_controller(instance_id, *, state_home)` reports
+whether this process currently hosts the instance's execution controller,
+including its final drain. A snapshot or maintenance lock does not count. The
+query takes no lock and reads no store. A false result also covers a controller
+in another process and says nothing about writer closure or worker joins.
+Use the canonical state home or an alias to it and a valid Core instance ID.
+
 `control.exclusive_run_snapshot(instance_id, run_id, *, state_home,
 expected_state_version, adapter_resolver=None)` is a synchronous Python context
 for caller-owned domain publication. It yields the existing `inspect_run`

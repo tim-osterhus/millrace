@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Protocol, TypeAlias, cast
 
+from .ownership import holds_controller
 from .records import CommandResult as AdapterResult
 from .records import RouterError
 
@@ -22,6 +23,7 @@ JsonObject: TypeAlias = Mapping[str, object]
 
 __all__ = [
     "EXECUTION_CONTRACT",
+    "holds_controller",
     "SeamInput",
     "AdapterConfiguration",
     "InvocationRequest",

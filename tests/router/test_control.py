@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from tests.router.support import command_graph_json, create_instance, start_run
 
-from millrace.router import control
+from millrace.router import control, execution
 from millrace.router.records import CommandResult
 from millrace.router.store import Store, file_lock, new_id
 
@@ -55,6 +55,43 @@ def _snapshot_persisted(config):
     return data, queue.read_bytes() if queue.exists() else None
 
 
+def test_holds_controller_is_process_local_and_clears_on_error(
+    single_flow, monkeypatch,
+):
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    from millrace.router.controller import Controller
+
+    assert "holds_controller" in execution.__all__
+    instance, run = _snapshot_paused_instance(single_flow)
+    home = single_flow[2]
+    alias = home.with_name("alias")
+    alias.symlink_to(home, target_is_directory=True)
+    other = home.with_name("other")
+    with pytest.raises(execution.RouterError, match="invalid_id"):
+        execution.holds_controller("../instance", state_home=home)
+
+    def interrupt(controller):
+        with ThreadPoolExecutor(1) as reader:
+            held = reader.submit(execution.holds_controller, instance, state_home=alias)
+            assert held.result(timeout=3) is True
+        assert not execution.holds_controller(new_id(), state_home=home)
+        assert not execution.holds_controller(instance, state_home=other)
+        assert not other.exists()
+        # Even an inherited copy of the process's registry is not ownership.
+        with monkeypatch.context() as child:
+            pid = os.getpid()
+            child.setattr(os, "getpid", lambda: pid + 1)
+            assert not execution.holds_controller(instance, state_home=home)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Controller, "run", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        control.pause_run(instance, run["id"], state_home=home, request_id=new_id())
+    assert not execution.holds_controller(instance, state_home=home)
+
+
 def test_exclusive_snapshot_readonly_lifetime_and_no_dispatch(single_flow, monkeypatch):
     from millrace.router.controller import Controller
 
@@ -88,6 +125,7 @@ def test_exclusive_snapshot_readonly_lifetime_and_no_dispatch(single_flow, monke
         instance, str(before["id"]), state_home=home,
         expected_state_version=before["state_version"],
     ) as snapshot:
+        assert not execution.holds_controller(instance, state_home=home)
         assert snapshot == before
         assert snapshot["status"] == "paused" and snapshot["quiescent"] is True
         assert snapshot["inflight_invocations"] == []
@@ -147,6 +185,7 @@ def test_exclusive_snapshot_real_paused_closing_holder_refuses(
     def closing(owner, active):
         queue = json.loads((config.state_dir / ".queue.json").read_text())
         if queue["state"] == "closing" and not observed:
+            assert execution.holds_controller(instance, state_home=home)
             current = control.inspect_run(instance, str(before["id"]), state_home=home)
             assert current["status"] == "paused" and current["quiescent"] is True
             persisted = _snapshot_persisted(config)
@@ -167,6 +206,7 @@ def test_exclusive_snapshot_real_paused_closing_holder_refuses(
         instance, str(before["id"]), state_home=home, request_id=new_id(),
     )
     assert receipt["status"] == "applied" and observed
+    assert not execution.holds_controller(instance, state_home=home)
     current = control.inspect_run(instance, str(before["id"]), state_home=home)
     with operation(
         instance, str(before["id"]), state_home=home,

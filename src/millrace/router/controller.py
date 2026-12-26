@@ -28,6 +28,7 @@ from .ownership import (
     _read_owner,
     atomic_json,
     claim_hold,
+    controller_lock,
     file_lock,
     hold_record,
     new_id,
@@ -616,7 +617,7 @@ def execute(
             if old is not None and old["status"] != "queued":
                 return old
             try:
-                owner.enter_context(file_lock(config.state_dir / ".controller.lock"))
+                owner.enter_context(controller_lock(config.state_dir))
             except RouterError as exc:
                 if exc.code != "controller_busy":
                     raise
